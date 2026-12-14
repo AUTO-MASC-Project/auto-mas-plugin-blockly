@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { FullScreen, Plus, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
+import { Delete, FullScreen, Plus, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message-box/style/css'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
@@ -8,8 +8,9 @@ import { createBlocklyWorkspace, exampleState, type WorkspaceState } from './blo
 import './management.css'
 import './blockly-page.css'
 
+type Port = { key: string; type: 'number' | 'string' | 'boolean' | 'json'; label: string }
 type Project = { id: string; name: string; revision: number; versions: number[] }
-type Draft = Project & { workspace: WorkspaceState }
+type Draft = Project & { workspace: WorkspaceState; inputs?: Port[]; outputs?: Port[] }
 type Operation = 'open' | 'save' | 'preview' | 'publish'
 
 const defaultName = '新 Blockly 节点'
@@ -22,8 +23,14 @@ const current = shallowRef<Project>()
 const name = ref(defaultName)
 const workspace = shallowRef<WorkspaceState>({})
 const blocks = ref(0)
-const snapshotKey = (title: string, state: WorkspaceState) => JSON.stringify([title.trim(), state])
-const key = computed(() => snapshotKey(name.value, workspace.value))
+// Named fields of the node's input and output objects. A workflow offers them as sockets and as a field list.
+const ports = reactive<{ inputs: Port[]; outputs: Port[] }>({ inputs: [], outputs: [] })
+const declared = () => ({
+  inputs: ports.inputs.filter(port => port.key.trim()).map(port => ({ ...port, key: port.key.trim() })),
+  outputs: ports.outputs.filter(port => port.key.trim()).map(port => ({ ...port, key: port.key.trim() })),
+})
+const snapshotKey = (title: string, state: WorkspaceState, fields = declared()) => JSON.stringify([title.trim(), state, fields])
+const key = computed(() => snapshotKey(name.value, workspace.value, declared()))
 const savedKey = ref(key.value)
 const dirty = computed(() => key.value !== savedKey.value)
 const busy = ref<Operation>()
@@ -47,6 +54,8 @@ function loadDraft(draft?: Draft) {
   editor.value?.load(draft?.workspace ?? {})
   current.value = draft
   name.value = draft?.name ?? defaultName
+  ports.inputs = (draft?.inputs ?? []).map(port => ({ ...port }))
+  ports.outputs = (draft?.outputs ?? []).map(port => ({ ...port }))
   preview.value = undefined
   syncWorkspace()
   savedKey.value = key.value
@@ -123,12 +132,13 @@ async function saveDraft() {
   const title = name.value.trim()
   const state = workspace.value
   const project = current.value
+  const fields = declared()
   await perform('save', async () => {
     const saved = await act('blockly.save', {
-      id: project?.id, revision: project?.revision, name: title, workspace: state,
+      id: project?.id, revision: project?.revision, name: title, workspace: state, ...fields,
     }) as Draft
     if (lifetime.signal.aborted) return
-    savedKey.value = snapshotKey(saved.name, state)
+    savedKey.value = snapshotKey(saved.name, state, fields)
     if (name.value.trim() === title) name.value = saved.name
     updateProject(saved)
     notice.value = '草稿已保存'
@@ -180,6 +190,11 @@ onScopeDispose(() => {
 </script>
 
 <template>
+  <div class="blockly-root">
+  <p class="blockly-mode-note" role="note">
+    这里是节点工作区：积木编译成 Node.js 模块，发布后在子进程里运行，适合做复杂计算。要把托管、节点和等待编排起来，请到
+    <a href="/scheduler/workflows">工作流</a>里使用工作流工作区，它由宿主直接解释执行，积木集是受限的。
+  </p>
   <div class="blockly-workbench">
     <aside class="blockly-library blockly-panel" aria-labelledby="blockly-library-heading">
       <header class="blockly-panel-heading">
@@ -236,10 +251,31 @@ onScopeDispose(() => {
         <div ref="host" class="blockly-canvas" aria-label="Blockly 画布" />
       </section>
 
+      <section class="blockly-panel" aria-labelledby="blockly-ports-heading">
+        <header class="blockly-panel-heading"><h2 id="blockly-ports-heading">输入与输出字段</h2></header>
+        <div class="blockly-ports">
+          <p class="blockly-ports-note">可选。声明后，工作流里的「调用节点」积木为每个输入字段给出一个插槽，输出字段可以按名称读取。修改后需要保存并重新发布。</p>
+          <template v-for="group in [{ key: 'inputs', title: '输入字段' }, { key: 'outputs', title: '输出字段' }] as const" :key="group.key">
+            <h3>{{ group.title }}</h3>
+            <div v-for="(port, index) in ports[group.key]" :key="index" class="blockly-port-row">
+              <el-input v-model="port.key" size="small" placeholder="键名" :aria-label="`${group.title}键名`" maxlength="64" />
+              <el-input v-model="port.label" size="small" placeholder="显示名称" :aria-label="`${group.title}显示名称`" maxlength="64" />
+              <el-select v-model="port.type" size="small" :aria-label="`${group.title}类型`">
+                <el-option label="数字" value="number" /><el-option label="文本" value="string" />
+                <el-option label="布尔" value="boolean" /><el-option label="JSON" value="json" />
+              </el-select>
+              <el-button :icon="Delete" size="small" text :aria-label="`删除${group.title}`" @click="ports[group.key].splice(index, 1)" />
+            </div>
+            <div><el-button size="small" :icon="Plus" :disabled="ports[group.key].length >= 24" @click="ports[group.key].push({ key: '', label: '', type: 'json' })">添加{{ group.title }}</el-button></div>
+          </template>
+        </div>
+      </section>
+
       <section v-if="visibleSource" class="blockly-panel blockly-preview" aria-labelledby="blockly-preview-heading">
         <header class="blockly-panel-heading"><h2 id="blockly-preview-heading">Node.js 预览</h2></header>
         <pre class="management-log" tabindex="0" aria-label="Node.js 源码"><code>{{ visibleSource }}</code></pre>
       </section>
     </div>
+  </div>
   </div>
 </template>
