@@ -1,5 +1,7 @@
 import * as Blockly from 'blockly'
 import * as zhHans from 'blockly/msg/zh-hans'
+import { ElMessageBox } from 'element-plus'
+import 'element-plus/es/components/message-box/style/css'
 import type { WorkspaceState } from './blockly-workspace'
 
 /** What the host offers to a workflow: `workflows.sources`. */
@@ -74,6 +76,40 @@ export function listVariables(workspace: Blockly.Workspace | undefined): Workflo
 
 const variableOptions = (none: string) => (field: LooseDropdown): Options =>
   [[none, ''], ...listVariables(mainWorkspace(field.getSourceBlock())).map((variable): [string, string] => [variable.name, variable.id])]
+
+const newVariable = '__mas_new_variable__'
+/**
+ * Where a block stores what it produced. Besides the declared variables it offers to make one on the spot:
+ * a name is all it asks for, and the variable is JSON, which holds whatever the block produces.
+ */
+class StoreDropdown extends LooseDropdown {
+  constructor(none: string) { super(field => [...variableOptions(none)(field), ['新建变量…', newVariable]]) }
+
+  protected override doClassValidation_(value: string): string | null | undefined
+  protected override doClassValidation_(value?: string): string | null
+  protected override doClassValidation_(value?: string): string | null | undefined {
+    if (value !== newVariable) return typeof value === 'string' ? value : null
+    // The choice itself is never kept. The dialog opens after the menu has closed, and picks the new variable when it is confirmed.
+    setTimeout(() => void this.create())
+    return null
+  }
+
+  private async create() {
+    const workspace = mainWorkspace(this.getSourceBlock())
+    if (!workspace) return
+    let name: string
+    try {
+      const answer = await ElMessageBox.prompt('存进一个新的 JSON 变量，之后可以在「变量」侧栏里改初值或删除。', '新建变量', {
+        confirmButtonText: '新建', cancelButtonText: '取消', inputPlaceholder: '变量名称',
+        inputValidator: text => !text?.trim() ? '请填写变量名称' : text.trim().length > 64 ? '名称最多 64 个字' : true,
+      }) as { value: string }
+      name = answer.value.trim()
+    } catch { return }
+    if (!this.getSourceBlock() || this.getSourceBlock()!.isDisposed()) return
+    const existing = workspace.getVariableMap().getAllVariables().find(variable => variable.getName() === name)
+    this.setValue((existing ?? workspace.getVariableMap().createVariable(name, 'json')).getId())
+  }
+}
 const scriptOptions = (any?: string) => (): Options => [...(any ? [[any, ''] as [string, string]] : []), ...sources.scripts.map((script): [string, string] => [script.name, script.id])]
 const accountOptions = (field: LooseDropdown): Options => {
   const script = sources.scripts.find(item => item.id === field.getSourceBlock()?.getFieldValue('SCRIPT'))
@@ -187,7 +223,7 @@ function defineBlocks() {
 
   const tail = (block: Blockly.Block, output: string | undefined, field = 'OUTPUT') => {
     const row = block.appendDummyInput('TAIL')
-    if (output !== undefined) row.appendField(output).appendField(new LooseDropdown(variableOptions('不保存')), field)
+    if (output !== undefined) row.appendField(output).appendField(new StoreDropdown('不保存'), field)
   }
 
   Blockly.Blocks.mas_wf_start_run_finished = { init(this: Blockly.Block) {
@@ -337,7 +373,7 @@ function defineBlocks() {
   }
   Blockly.Blocks.mas_wf_try = { init(this: Blockly.Block) {
     this.appendStatementInput('TRY').appendField('尝试')
-    this.appendStatementInput('CATCH').appendField('失败时 错误信息存入').appendField(new LooseDropdown(variableOptions('不保存')), 'ERRVAR')
+    this.appendStatementInput('CATCH').appendField('失败时 错误信息存入').appendField(new StoreDropdown('不保存'), 'ERRVAR')
     this.setPreviousStatement(true)
     this.setNextStatement(true)
     this.setColour(colours.flow)
@@ -347,7 +383,7 @@ function defineBlocks() {
     this.appendDummyInput().appendField('等待事件').appendField(new LooseDropdown(eventOptions), 'EVENT').appendField('最长')
       .appendField(new Blockly.FieldNumber(0, 0), 'MINUTES').appendField('分钟 超时')
       .appendField(new Blockly.FieldDropdown([['继续', 'continue'], ['按失败处理', 'fail']]), 'ONTIMEOUT')
-    this.appendDummyInput().appendField('事件数据存入').appendField(new LooseDropdown(variableOptions('不保存')), 'OUTPUT')
+    this.appendDummyInput().appendField('事件数据存入').appendField(new StoreDropdown('不保存'), 'OUTPUT')
     this.setPreviousStatement(true)
     this.setNextStatement(true)
     this.setColour(colours.time)
