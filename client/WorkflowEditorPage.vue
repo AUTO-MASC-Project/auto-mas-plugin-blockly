@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
-import { ArrowLeft, Delete, FullScreen, Plus, VideoPlay, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { Coin, Delete, Files, FullScreen, Plus, Setting, VideoPlay, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
 import { defineNodeBlocks, type WorkspaceState } from './blockly-workspace'
-import WorkspaceTabs from './WorkspaceTabs.vue'
+import WorkflowList from './WorkflowList.vue'
+import WorkspaceSide, { type SidePanel } from './WorkspaceSide.vue'
+import WorkspaceSwitch from './WorkspaceSwitch.vue'
 import { createWorkflowWorkspace, variableTypes, type VariableType, type WorkflowSources, type WorkflowVariable } from './workflow-workspace'
 import './management.css'
 import './blockly-page.css'
@@ -42,6 +44,12 @@ const failure = ref('')
 const notice = ref('')
 const unsupported = ref(false)
 const lifetime = new AbortController()
+const side = ref('')
+const panels = computed<SidePanel[]>(() => [
+  { key: 'workflows', label: '工作流', title: '已保存的工作流', icon: Files },
+  { key: 'variables', label: '变量', icon: Coin, badge: variables.value.length },
+  { key: 'options', label: '设置', title: '运行设置', icon: Setting },
+])
 
 const starter = (): WorkspaceState => ({ blocks: { languageVersion: 0, blocks: [{ type: 'mas_wf_start_manual', x: 36, y: 36 }] } })
 
@@ -202,46 +210,44 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <div class="workflow-editor">
-    <WorkspaceTabs active="workflow" :current-id="current?.id" :refresh="props.refresh" />
-    <div class="blockly-details blockly-panel">
-      <div class="blockly-name">
-        <el-button tag="a" :icon="ArrowLeft" :href="listHref">工作流列表</el-button>
-        <label for="workflow-name">工作流名称</label>
-        <el-input id="workflow-name" v-model="name" maxlength="100" :disabled="!editor || unsupported" />
-        <el-tag v-if="dirty && !unsupported" type="warning" size="small">未保存</el-tag>
-        <el-tag v-else-if="current" type="info" size="small">版本 {{ current.revision }}</el-tag>
-      </div>
+  <div class="blockly-shell">
+    <div class="blockly-bar">
+      <WorkspaceSwitch active="workflow" :refresh="props.refresh" />
+      <el-input id="workflow-name" v-model="name" class="blockly-bar-name" maxlength="100" placeholder="工作流名称" aria-label="工作流名称"
+        :disabled="!editor || unsupported" />
+      <el-tag v-if="dirty && !unsupported" type="warning" size="small">未保存</el-tag>
+      <el-tag v-else-if="current" type="info" size="small">版本 {{ current.revision }}</el-tag>
+      <span v-if="notice" role="status" class="blockly-notice">{{ notice }}</span>
       <div class="blockly-actions">
         <el-button type="primary" :disabled="!editor || unsupported || !name.trim() || !dirty || !!busy" :loading="busy === 'save'" @click="save">保存工作流</el-button>
         <el-button :icon="VideoPlay" :disabled="!current || dirty || unsupported || !!busy" :loading="busy === 'run'" @click="run">运行</el-button>
       </div>
     </div>
-    <el-alert v-if="failure" :title="failure" type="error" show-icon :closable="false" />
-    <el-alert v-if="unsupported" title="这个工作流不是用积木编辑器保存的（例如由接口导入），没有可编辑的工作区。它仍然可以在工作流列表里运行和查看。"
-      type="warning" show-icon :closable="false" />
-    <p v-if="notice" role="status" class="blockly-notice">{{ notice }}</p>
 
-    <div class="workflow-editor-body">
-      <section class="blockly-canvas-panel blockly-panel" aria-labelledby="workflow-canvas-heading">
-        <header class="blockly-panel-heading">
-          <div class="blockly-canvas-title">
-            <h2 id="workflow-canvas-heading">工作流工作区</h2>
-            <span>{{ counts.threads }} 个线程 · {{ counts.blocks }} 个积木</span>
-            <el-tag v-if="counts.orphans" type="warning" size="small">{{ counts.orphans }} 串积木没有接在开始积木下面，不会执行</el-tag>
-          </div>
+    <div class="blockly-stage">
+      <section class="blockly-stage-canvas" aria-label="工作流工作区">
+        <div ref="host" class="blockly-canvas" aria-label="工作流画布" />
+        <div class="blockly-float">
+          <el-alert v-if="failure" :title="failure" type="error" show-icon @close="failure = ''" />
+          <el-alert v-if="unsupported" title="这个工作流不是用积木编辑器保存的（例如由接口导入），没有可编辑的工作区。它仍然可以在工作流列表里运行和查看。"
+            type="warning" show-icon :closable="false" />
+          <p v-if="counts.orphans" class="blockly-float-warning">{{ counts.orphans }} 串积木没有接在开始积木下面，不会执行</p>
+        </div>
+        <div class="blockly-dock">
+          <span>{{ counts.threads }} 个线程 · {{ counts.blocks }} 个积木</span>
           <div class="blockly-zoom" role="group" aria-label="画布缩放">
-            <el-button :icon="ZoomOut" :disabled="!editor" title="缩小视图" aria-label="缩小视图" @click="editor?.zoom(-1)" />
-            <el-button :icon="FullScreen" :disabled="!editor || !counts.blocks" title="适合视图" aria-label="适合视图" @click="editor?.fit()" />
-            <el-button :icon="ZoomIn" :disabled="!editor" title="放大视图" aria-label="放大视图" @click="editor?.zoom(1)" />
+            <el-button :icon="ZoomOut" text :disabled="!editor" title="缩小视图" aria-label="缩小视图" @click="editor?.zoom(-1)" />
+            <el-button :icon="FullScreen" text :disabled="!editor || !counts.blocks" title="适合视图" aria-label="适合视图" @click="editor?.fit()" />
+            <el-button :icon="ZoomIn" text :disabled="!editor" title="放大视图" aria-label="放大视图" @click="editor?.zoom(1)" />
           </div>
-        </header>
-        <div ref="host" class="blockly-canvas workflow-canvas" aria-label="工作流画布" />
+        </div>
       </section>
 
-      <aside class="workflow-side">
-        <section class="blockly-panel" aria-labelledby="workflow-variables-heading">
-          <header class="blockly-panel-heading"><h2 id="workflow-variables-heading">变量</h2></header>
+      <WorkspaceSide v-model:open="side" name="workflow" :panels="panels">
+        <template #workflows>
+          <WorkflowList :current-id="current?.id" :refresh="props.refresh" />
+        </template>
+        <template #variables>
           <p class="workflow-side-note">变量属于一次运行，各线程共享。先在这里声明，再从工具箱的「变量」里取用。</p>
           <ul v-if="variables.length" class="workflow-variable-list">
             <li v-for="variable in variables" :key="variable.id">
@@ -259,10 +265,8 @@ onScopeDispose(() => {
             </select>
             <el-button native-type="submit" size="small" :icon="Plus" :disabled="!editor || unsupported || !draft.name.trim()">新建变量</el-button>
           </form>
-        </section>
-
-        <section class="blockly-panel" aria-labelledby="workflow-options-heading">
-          <header class="blockly-panel-heading"><h2 id="workflow-options-heading">运行设置</h2></header>
+        </template>
+        <template #options>
           <div class="workflow-options">
             <label for="workflow-retrigger">运行中再次触发</label>
             <select id="workflow-retrigger" v-model="options.retrigger" class="workflow-select" :disabled="unsupported">
@@ -279,8 +283,8 @@ onScopeDispose(() => {
             </select>
             <el-checkbox v-model="options.stopOnThreadFailure" :disabled="unsupported">任一线程失败时停止其余线程</el-checkbox>
           </div>
-        </section>
-      </aside>
+        </template>
+      </WorkspaceSide>
     </div>
   </div>
 </template>

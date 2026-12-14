@@ -14,7 +14,8 @@ export default function createFeature({ dataDir }: FeatureRuntime): Feature {
       const database = store(ctx)
       const editor = createBlocklyProjects(database)
       const published = createPublishedNodes(database, dataDir)
-      const page = { id: 'blockly', path: root, view: 'builtin:blockly', title: 'Blockly 节点编辑器', icon: 'blockly', components: [] }
+      // Both workspaces are a canvas with a toolbar, so they ask for the whole page. A host that does not know the layout ignores it.
+      const page = { id: 'blockly', path: root, view: 'builtin:blockly', layout: 'full' as const, title: 'Blockly 节点编辑器', icon: 'blockly', components: [] }
       ui(ctx).scope(ctx, page, {
         'blockly.projects': () => editor.list(),
         'blockly.project': input => editor.get(input.id),

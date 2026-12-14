@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
-import { Delete, FullScreen, Plus, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
+import { Delete, Document, Files, FullScreen, Plus, SetUp, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message-box/style/css'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
-import WorkspaceTabs from './WorkspaceTabs.vue'
+import WorkspaceSide, { type SidePanel } from './WorkspaceSide.vue'
+import WorkspaceSwitch from './WorkspaceSwitch.vue'
 import { createBlocklyWorkspace, exampleState, type WorkspaceState } from './blockly-workspace'
 import './management.css'
 import './blockly-page.css'
@@ -43,6 +44,12 @@ const preview = shallowRef<{ key: string; source: string }>()
 const visibleSource = computed(() => preview.value?.key === key.value ? preview.value.source : undefined)
 const latestVersion = computed(() => current.value?.versions.at(-1))
 const lifetime = new AbortController()
+const side = ref('')
+const panels = computed<SidePanel[]>(() => [
+  { key: 'drafts', label: '草稿', title: '节点草稿', icon: Files, badge: projects.value.length },
+  { key: 'ports', label: '字段', title: '输入与输出字段', icon: SetUp, badge: ports.inputs.length + ports.outputs.length, width: 400 },
+  { key: 'source', label: '源码', title: 'Node.js 预览', icon: Document, width: 520 },
+])
 let libraryRequest: AbortController | undefined
 
 function syncWorkspace() {
@@ -154,7 +161,9 @@ async function previewSource() {
   preview.value = undefined
   await perform('preview', async () => {
     const { source } = await query('blockly.preview', { workspace: state }, lifetime.signal) as { source: string }
-    if (!lifetime.signal.aborted) preview.value = { key: snapshot, source }
+    if (lifetime.signal.aborted) return
+    preview.value = { key: snapshot, source }
+    side.value = 'source'
   })
 }
 
@@ -191,89 +200,80 @@ onScopeDispose(() => {
 </script>
 
 <template>
-  <div class="blockly-root">
-  <WorkspaceTabs active="node" :refresh="props.refresh" />
-  <div class="blockly-workbench">
-    <aside class="blockly-library blockly-panel" aria-labelledby="blockly-library-heading">
-      <header class="blockly-panel-heading">
-        <h2 id="blockly-library-heading">节点草稿</h2>
-        <el-button :icon="Plus" :disabled="!!busy || !editor" @click="openDraft()">新建草稿</el-button>
-      </header>
-      <el-alert v-if="libraryError" :title="libraryError" type="error" :closable="false" class="blockly-library-error">
-        <el-button type="danger" plain size="small" @click="loadLibrary">重新加载</el-button>
-      </el-alert>
-      <ul v-else-if="projects.length" class="blockly-project-list">
-        <li v-for="project in projects" :key="project.id">
-          <button type="button" class="blockly-project" :aria-pressed="project.id === current?.id" :disabled="!!busy || !editor"
-            @click="openDraft(project.id)">
-            <strong>{{ project.name }}</strong>
-            <span>{{ project.versions.length ? `已发布 v${project.versions.at(-1)}` : '尚未发布' }}</span>
-          </button>
-        </li>
-      </ul>
-      <p v-else class="blockly-library-empty">{{ loadingProjects ? '正在读取草稿…' : '暂无节点草稿。' }}</p>
-    </aside>
-
-    <div class="blockly-editor">
-      <div class="blockly-details blockly-panel">
-        <div class="blockly-name">
-          <label for="blockly-node-name">节点名称</label>
-          <el-input id="blockly-node-name" v-model="name" placeholder="输入节点名称" maxlength="100" :disabled="!editor || busy === 'open'" />
-          <el-tag v-if="dirty" type="warning" size="small">未保存</el-tag>
-          <el-tag v-if="latestVersion !== undefined" type="success" size="small">已发布 v{{ latestVersion }}</el-tag>
-        </div>
-        <div class="blockly-actions">
-          <el-button :disabled="!editor || !name.trim() || !!busy || !dirty" :loading="busy === 'save'" @click="saveDraft">保存草稿</el-button>
-          <el-button :disabled="!blocks || !!busy" :loading="busy === 'preview'" @click="previewSource">预览 Node.js</el-button>
-          <el-button type="primary" :disabled="!current || dirty || !blocks || !!busy" :loading="busy === 'publish'" @click="publishDraft">发布节点</el-button>
-        </div>
+  <div class="blockly-shell">
+    <div class="blockly-bar">
+      <WorkspaceSwitch active="node" :refresh="props.refresh" />
+      <el-input id="blockly-node-name" v-model="name" class="blockly-bar-name" placeholder="节点名称" aria-label="节点名称" maxlength="100"
+        :disabled="!editor || busy === 'open'" />
+      <el-tag v-if="dirty" type="warning" size="small">未保存</el-tag>
+      <el-tag v-if="latestVersion !== undefined" type="success" size="small">已发布 v{{ latestVersion }}</el-tag>
+      <span v-if="notice" role="status" class="blockly-notice">{{ notice }}</span>
+      <div class="blockly-actions">
+        <el-button :disabled="!editor || !name.trim() || !!busy || !dirty" :loading="busy === 'save'" @click="saveDraft">保存草稿</el-button>
+        <el-button :disabled="!blocks || !!busy" :loading="busy === 'preview'" @click="previewSource">预览 Node.js</el-button>
+        <el-button type="primary" :disabled="!current || dirty || !blocks || !!busy" :loading="busy === 'publish'" @click="publishDraft">发布节点</el-button>
       </div>
-      <el-alert v-if="actionError" :title="actionError" type="error" show-icon :closable="false" />
-      <p v-if="notice" role="status" class="blockly-notice">{{ notice }}</p>
+    </div>
 
-      <section class="blockly-canvas-panel blockly-panel" aria-labelledby="blockly-canvas-heading">
-        <header class="blockly-panel-heading">
-          <div class="blockly-canvas-title">
-            <h2 id="blockly-canvas-heading">积木工作区</h2>
-            <span>{{ blocks }} 个积木</span>
-          </div>
-          <div class="blockly-canvas-actions">
-            <el-button :disabled="!editor || blocks > 0 || !!busy" @click="insertExample">插入示例</el-button>
-            <div class="blockly-zoom" role="group" aria-label="画布缩放">
-              <el-button :icon="ZoomOut" :disabled="!editor" title="缩小视图" aria-label="缩小视图" @click="editor?.zoom(-1)" />
-              <el-button :icon="FullScreen" :disabled="!editor || !blocks" title="适合视图" aria-label="适合视图" @click="editor?.fit()" />
-              <el-button :icon="ZoomIn" :disabled="!editor" title="放大视图" aria-label="放大视图" @click="editor?.zoom(1)" />
-            </div>
-          </div>
-        </header>
+    <div class="blockly-stage">
+      <section class="blockly-stage-canvas" aria-label="积木工作区">
         <div ref="host" class="blockly-canvas" aria-label="Blockly 画布" />
-      </section>
-
-      <section class="blockly-panel" aria-labelledby="blockly-ports-heading">
-        <header class="blockly-panel-heading"><h2 id="blockly-ports-heading">输入与输出字段</h2></header>
-        <div class="blockly-ports">
-          <p class="blockly-ports-note">可选。声明后，工作流里的「调用节点」积木为每个输入字段给出一个插槽，输出字段可以按名称读取。修改后需要保存并重新发布。</p>
-          <template v-for="group in [{ key: 'inputs', title: '输入字段' }, { key: 'outputs', title: '输出字段' }] as const" :key="group.key">
-            <h3>{{ group.title }}</h3>
-            <div v-for="(port, index) in ports[group.key]" :key="index" class="blockly-port-row">
-              <el-input v-model="port.key" size="small" placeholder="键名" :aria-label="`${group.title}键名`" maxlength="64" />
-              <el-input v-model="port.label" size="small" placeholder="显示名称" :aria-label="`${group.title}显示名称`" maxlength="64" />
-              <el-select v-model="port.type" size="small" :aria-label="`${group.title}类型`">
-                <el-option label="数字" value="number" /><el-option label="文本" value="string" />
-                <el-option label="布尔" value="boolean" /><el-option label="JSON" value="json" />
-              </el-select>
-              <el-button :icon="Delete" size="small" text :aria-label="`删除${group.title}`" @click="ports[group.key].splice(index, 1)" />
-            </div>
-            <div><el-button size="small" :icon="Plus" :disabled="ports[group.key].length >= 24" @click="ports[group.key].push({ key: '', label: '', type: 'json' })">添加{{ group.title }}</el-button></div>
-          </template>
+        <div class="blockly-float">
+          <el-alert v-if="actionError" :title="actionError" type="error" show-icon @close="actionError = ''" />
+        </div>
+        <div class="blockly-dock">
+          <el-button v-if="editor && !blocks" size="small" :disabled="!!busy" @click="insertExample">插入示例</el-button>
+          <span>{{ blocks }} 个积木</span>
+          <div class="blockly-zoom" role="group" aria-label="画布缩放">
+            <el-button :icon="ZoomOut" text :disabled="!editor" title="缩小视图" aria-label="缩小视图" @click="editor?.zoom(-1)" />
+            <el-button :icon="FullScreen" text :disabled="!editor || !blocks" title="适合视图" aria-label="适合视图" @click="editor?.fit()" />
+            <el-button :icon="ZoomIn" text :disabled="!editor" title="放大视图" aria-label="放大视图" @click="editor?.zoom(1)" />
+          </div>
         </div>
       </section>
 
-      <section v-if="visibleSource" class="blockly-panel blockly-preview" aria-labelledby="blockly-preview-heading">
-        <header class="blockly-panel-heading"><h2 id="blockly-preview-heading">Node.js 预览</h2></header>
-        <pre class="management-log" tabindex="0" aria-label="Node.js 源码"><code>{{ visibleSource }}</code></pre>
-      </section>
+      <WorkspaceSide v-model:open="side" name="node" :panels="panels">
+        <template #drafts>
+          <div class="blockly-side-actions">
+            <el-button :icon="Plus" :disabled="!!busy || !editor" @click="openDraft()">新建草稿</el-button>
+          </div>
+          <el-alert v-if="libraryError" :title="libraryError" type="error" :closable="false" class="blockly-library-error">
+            <el-button type="danger" plain size="small" @click="loadLibrary">重新加载</el-button>
+          </el-alert>
+          <ul v-else-if="projects.length" class="blockly-project-list">
+            <li v-for="project in projects" :key="project.id">
+              <button type="button" class="blockly-project" :aria-pressed="project.id === current?.id" :disabled="!!busy || !editor"
+                @click="openDraft(project.id)">
+                <strong>{{ project.name }}</strong>
+                <span>{{ project.versions.length ? `已发布 v${project.versions.at(-1)}` : '尚未发布' }}</span>
+              </button>
+            </li>
+          </ul>
+          <p v-else class="blockly-library-empty">{{ loadingProjects ? '正在读取草稿…' : '暂无节点草稿。' }}</p>
+        </template>
+        <template #ports>
+          <div class="blockly-ports">
+            <p class="blockly-ports-note">可选。声明后，工作流里的「调用节点」积木为每个输入字段给出一个插槽，输出字段可以按名称读取。修改后需要保存并重新发布。</p>
+            <template v-for="group in [{ key: 'inputs', title: '输入字段' }, { key: 'outputs', title: '输出字段' }] as const" :key="group.key">
+              <h3>{{ group.title }}</h3>
+              <div v-for="(port, index) in ports[group.key]" :key="index" class="blockly-port-row">
+                <el-input v-model="port.key" size="small" placeholder="键名" :aria-label="`${group.title}键名`" maxlength="64" />
+                <el-input v-model="port.label" size="small" placeholder="显示名称" :aria-label="`${group.title}显示名称`" maxlength="64" />
+                <el-select v-model="port.type" size="small" :aria-label="`${group.title}类型`">
+                  <el-option label="数字" value="number" /><el-option label="文本" value="string" />
+                  <el-option label="布尔" value="boolean" /><el-option label="JSON" value="json" />
+                </el-select>
+                <el-button :icon="Delete" size="small" text :aria-label="`删除${group.title}`" @click="ports[group.key].splice(index, 1)" />
+              </div>
+              <div><el-button size="small" :icon="Plus" :disabled="ports[group.key].length >= 24" @click="ports[group.key].push({ key: '', label: '', type: 'json' })">添加{{ group.title }}</el-button></div>
+            </template>
+          </div>
+        </template>
+        <template #source>
+          <pre v-if="visibleSource" class="management-log blockly-source" tabindex="0" aria-label="Node.js 源码"><code>{{ visibleSource }}</code></pre>
+          <p v-else class="blockly-library-empty">点工具条上的「预览 Node.js」生成源码。积木改动之后需要重新预览。</p>
+        </template>
+      </WorkspaceSide>
     </div>
-  </div>
   </div>
 </template>
