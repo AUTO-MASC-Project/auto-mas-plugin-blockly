@@ -36,6 +36,11 @@ const toolbox = {
   ],
 }
 
+/** Also used by the workflow workspace, which shares the data blocks. */
+export function defineNodeBlocks() {
+  Blockly.common.defineBlocksWithJsonArray(blocks.filter(block => !Blockly.Blocks[block.type]))
+}
+
 export function exampleState(): WorkspaceState {
   return { blocks: { languageVersion: 0, blocks: [{
     type: 'mas_log', x: 28, y: 32,
@@ -61,7 +66,7 @@ function themeColors() {
 
 export function createBlocklyWorkspace(host: HTMLElement, onChange: () => void) {
   Blockly.setLocale(Object.fromEntries(Object.entries(zhHans).filter((entry): entry is [string, string] => typeof entry[1] === 'string')))
-  Blockly.common.defineBlocksWithJsonArray(blocks.filter(block => !Blockly.Blocks[block.type]))
+  defineNodeBlocks()
   let colours = themeColors()
   const theme = () => Blockly.Theme.defineTheme('masc-workspace', { name: 'masc-workspace',
     base: Blockly.Themes.Classic, componentStyles: colours })

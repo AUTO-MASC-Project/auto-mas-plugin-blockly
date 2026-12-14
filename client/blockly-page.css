@@ -58,3 +58,32 @@
   .blockly-actions, .blockly-canvas-actions { row-gap: 5px; }
   .blockly-canvas { height: 420px; }
 }
+.blockly-mode-note, .workflow-editor-note { margin: 0; color: var(--mas-muted); font-size: 13px; line-height: 1.65; }
+.blockly-mode-note a, .workflow-editor-note a { color: var(--mas-primary); text-decoration: underline; }
+.blockly-ports { display: grid; gap: 8px; padding: 0 12px 12px; }
+.blockly-ports h3 { margin: 0; font-size: 13px; }
+.blockly-port-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 92px auto; gap: 6px; align-items: center; }
+.blockly-ports-note { margin: 0; color: var(--mas-muted); font-size: 12px; line-height: 1.6; }
+.workflow-editor { display: grid; gap: 12px; min-width: 0; }
+.workflow-editor-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); gap: 12px; align-items: start; }
+/* The workspace takes the height the viewport has left, so that long programs do not need a second scrollbar. */
+.blockly-canvas.workflow-canvas { height: max(480px, calc(100dvh - 300px)); }
+.workflow-side { display: grid; gap: 12px; min-width: 0; }
+.workflow-side-note { margin: 0; padding: 0 12px 10px; color: var(--mas-muted); font-size: 12px; line-height: 1.6; }
+.workflow-variable-list { display: grid; gap: 8px; margin: 0; padding: 0 12px 10px; list-style: none; }
+.workflow-variable-list li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 6px; align-items: center; }
+.workflow-variable-name { display: grid; min-width: 0; font-size: 13px; overflow-wrap: anywhere; }
+.workflow-variable-name span { color: var(--mas-muted); font-size: 11px; }
+.workflow-variable-form { display: grid; grid-template-columns: minmax(0, 1fr) 88px; gap: 6px; padding: 0 12px 12px; }
+.workflow-variable-form .el-button { grid-column: 1 / -1; margin: 0; }
+.workflow-options { display: grid; gap: 8px; padding: 0 12px 12px; font-size: 13px; }
+.workflow-options .el-checkbox { height: auto; white-space: normal; }
+@media (max-width: 900px) {
+  .workflow-editor-body { grid-template-columns: minmax(0, 1fr); }
+  .blockly-canvas.workflow-canvas { height: max(440px, calc(100dvh - 260px)); }
+}
+.blockly-root { display: grid; gap: 12px; min-width: 0; }
+.workflow-select {
+  min-width: 0; min-height: 26px; padding: 2px 6px; border: 1px solid var(--mas-border); border-radius: 5px;
+  background: var(--mas-surface); color: var(--mas-text); font: inherit; font-size: 12px;
+}
