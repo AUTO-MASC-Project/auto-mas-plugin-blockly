@@ -51,6 +51,21 @@ function seconds(value: unknown, label: string) {
   return number
 }
 
+// JSON lookup blocks: which sockets become arguments, and how many of them must be connected.
+const jsonShapes: Record<string, { op?: string; args: string[]; required: number; label: string }> = {
+  mas_wf_json_get: { op: 'get', args: ['VALUE', 'KEY', 'DEFAULT'], required: 2, label: '取键' },
+  mas_wf_json_test: { args: ['VALUE', 'ARG'], required: 2, label: '判断数据' },
+  mas_wf_json_info: { args: ['VALUE'], required: 1, label: '数据概况' },
+  mas_wf_json_at: { op: 'at', args: ['VALUE', 'INDEX'], required: 2, label: '列表的第几项' },
+  mas_wf_json_find: { args: ['VALUE', 'KEY', 'EQUALS'], required: 3, label: '在列表中查找' },
+  mas_wf_json_pluck: { op: 'pluck', args: ['VALUE', 'KEY'], required: 2, label: '每一项的键' },
+  mas_wf_json_search: { op: 'search', args: ['VALUE', 'KEY'], required: 2, label: '深度查找' },
+  mas_wf_json_merge: { op: 'merge', args: ['A', 'B'], required: 2, label: '合并' },
+  mas_wf_json_omit: { op: 'omit', args: ['VALUE', 'KEY'], required: 2, label: '删除键' },
+  mas_wf_json_text: { args: ['VALUE'], required: 1, label: 'JSON 文本' },
+  mas_wf_json_join: { op: 'join', args: ['VALUE', 'SEPARATOR'], required: 2, label: '连接列表' },
+}
+
 export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
   const workspace = copyWorkflowWorkspace(raw)
   const blocks = record(workspace.blocks)
@@ -95,6 +110,12 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
       case 'mas_wf_payload': return { kind: 'payload' }
       case 'mas_wf_now': return { kind: 'now' }
       case 'mas_wf_time_window': return { kind: 'time-window', from: text(fields.FROM), to: text(fields.TO) }
+      case 'mas_wf_script_result': {
+        const id = optionalVariable(fields.VAR)
+        if (!id) return invalid('「运行结果」需要选择存放结果的变量')
+        // Parts the adapter did not report read as empty instead of failing the thread.
+        return { kind: 'json', op: 'get', args: [{ kind: 'variable', id }, { kind: 'literal', value: text(fields.PART) || 'success' }] }
+      }
       case 'mas_path': case 'mas_wf_node_output': {
         const base = argument(block, 'VALUE')
         const path = text(block.type === 'mas_path' ? fields.PATH : fields.FIELD).split('.').filter(Boolean)
@@ -111,7 +132,18 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
       case 'logic_compare': return { kind: 'compare', op: fields.OP as 'EQ', left: read('A', '比较'), right: read('B', '比较') }
       case 'logic_operation': return { kind: 'logic', op: fields.OP as 'AND', left: read('A', '逻辑运算'), right: read('B', '逻辑运算') }
       case 'logic_negate': return { kind: 'not', value: read('BOOL', '逻辑非') }
-      default: return invalid(`「${owner}」连接了工作流不支持的值积木`)
+      default: {
+        const shape = jsonShapes[String(block.type)]
+        if (!shape) return invalid(`「${owner}」连接了工作流不支持的值积木`)
+        const op = shape.op ?? String(fields.OP)
+        // A trailing socket left open is simply not passed.
+        const args = shape.args.flatMap((name, index): WorkflowValue[] => {
+          const source = argument(block, name)
+          if (source !== undefined) return [value(source, shape.label)]
+          return index >= shape.required ? [] : invalid(`「${shape.label}」缺少一个输入值`)
+        })
+        return { kind: 'json', op: op as 'get', args }
+      }
     }
   }
 
@@ -142,8 +174,9 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
           const input = maybe('INPUT', '运行托管')
           const accountId = text(fields.ACCOUNT)
           if (!text(fields.SCRIPT)) return invalid('「运行托管」需要选择一个托管')
-          statements.push({ id, kind: 'run-script', scriptId: text(fields.SCRIPT), ...(accountId ? { accountId } : {}), ...(input ? { input } : {}), ...stored,
-            busyWaitSeconds: seconds(fields.BUSY ?? 1800, '占用等待时限') })
+          const result = optionalVariable(fields.RESULT)
+          statements.push({ id, kind: 'run-script', scriptId: text(fields.SCRIPT), ...(accountId ? { accountId } : {}), ...(input ? { input } : {}),
+            ...(result ? { result } : {}) })
           break
         }
         case 'mas_wf_call_node': {
@@ -158,8 +191,7 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
             })
           }
           if (!text(state.node) || typeof state.version !== 'number') return invalid('「调用节点」需要选择一个已发布的节点')
-          statements.push({ id, kind: 'call-node', nodeId: text(state.node), version: state.version, ...(input ? { input } : {}), ...stored,
-            busyWaitSeconds: seconds(fields.BUSY ?? 1800, '占用等待时限') })
+          statements.push({ id, kind: 'call-node', nodeId: text(state.node), version: state.version, ...(input ? { input } : {}), ...stored })
           break
         }
         case 'mas_wf_plugin': {
@@ -170,9 +202,25 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
             if (raw === undefined) continue
             config[field.key] = field.kind === 'boolean' ? checked(raw) : field.kind === 'number' ? Number(raw) : String(raw)
           }
+          const cast = (field: Declared, raw: unknown): Json => field.kind === 'boolean' ? checked(raw) : field.kind === 'number' ? Number(raw) : String(raw)
+          // A choice on the block, such as a notification channel, and the fields that belong to the chosen option.
+          const variants = record(state.variants)
+          if (text(variants.key)) {
+            if (!text(fields.VARIANT)) return invalid(`「${text(state.name) || '插件节点'}」需要选择${text(variants.label) || '一个选项'}`)
+            config[text(variants.key)] = text(fields.VARIANT)
+            for (const field of Array.isArray(state.variantFields) ? state.variantFields as Declared[] : []) {
+              const raw = fields[`V_${field.key}`]
+              if (raw !== undefined) config[field.key] = cast(field, raw)
+            }
+          }
           const input = maybe('INPUT', '插件节点')
+          const sockets = (Array.isArray(state.inputs) ? state.inputs as Declared[] : []).flatMap((socket): [string, WorkflowValue][] => {
+            const source = argument(block, `IN_${text(socket.key)}`)
+            return source === undefined ? [] : [[text(socket.key), value(source, text(state.name) || '插件节点')]]
+          })
           if (!text(state.node)) return invalid('插件节点积木缺少节点标识')
-          statements.push({ id, kind: 'plugin', node: text(state.node), config, ...(input ? { input } : {}), ...stored })
+          statements.push({ id, kind: 'plugin', node: text(state.node), config, ...(input ? { input } : {}),
+            ...(sockets.length ? { inputs: Object.fromEntries(sockets) } : {}), ...stored })
           break
         }
         case 'mas_wf_var_set': statements.push({ id, kind: 'set-variable', variable: variableId(fields.VAR, '设置变量'), value: read('VALUE', '设置变量') }); break
@@ -203,11 +251,20 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
           break
         }
         case 'mas_wf_wait_seconds':
-          statements.push({ id, kind: 'wait', wait: { mode: 'duration', seconds: read('SECONDS', '等待'), ...(fields.FROM === 'run-start' ? { from: 'run-start' as const } : {}) }, ...overdue })
+        case 'mas_wf_wait': {
+          // The model counts in seconds. The block lets people pick the unit.
+          const scale = block.type === 'mas_wf_wait_seconds' ? 1 : fields.UNIT === 'seconds' ? 1 : fields.UNIT === 'hours' ? 3600 : 60
+          const amount = read(block.type === 'mas_wf_wait_seconds' ? 'SECONDS' : 'AMOUNT', '等待')
+          const duration: WorkflowValue = scale === 1 ? amount : amount.kind === 'literal' && typeof amount.value === 'number'
+            ? { kind: 'literal', value: amount.value * scale } : { kind: 'math', op: 'MULTIPLY', left: amount, right: { kind: 'literal', value: scale } }
+          statements.push({ id, kind: 'wait', wait: { mode: 'duration', seconds: duration, ...(fields.FROM === 'run-start' ? { from: 'run-start' as const } : {}) }, ...overdue })
           break
+        }
         case 'mas_wf_wait_until': statements.push({ id, kind: 'wait', wait: { mode: 'until', at: read('AT', '等到') }, ...overdue }); break
         case 'mas_wf_wait_event':
-          statements.push({ id, kind: 'wait', wait: { mode: 'event', trigger: eventTrigger(text(fields.EVENT)), timeoutSeconds: seconds(fields.TIMEOUT, '最长时限'),
+          // Minutes on the block. Zero or an empty field waits without a limit.
+          statements.push({ id, kind: 'wait', wait: { mode: 'event', trigger: eventTrigger(text(fields.EVENT)),
+            timeoutSeconds: fields.MINUTES === undefined ? seconds(fields.TIMEOUT, '最长时限') : seconds(fields.MINUTES || 0, '最长时限') * 60,
             ...(fields.ONTIMEOUT === 'fail' ? { onTimeout: 'fail' as const } : {}), ...stored }, ...overdue })
           break
         case 'mas_wf_end': statements.push({ id, kind: 'end' }); break

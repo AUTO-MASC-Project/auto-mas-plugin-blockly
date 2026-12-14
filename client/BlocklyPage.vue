@@ -4,6 +4,7 @@ import { Delete, FullScreen, Plus, ZoomIn, ZoomOut } from '@element-plus/icons-v
 import { ElMessageBox } from 'element-plus'
 import 'element-plus/es/components/message-box/style/css'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
+import WorkspaceTabs from './WorkspaceTabs.vue'
 import { createBlocklyWorkspace, exampleState, type WorkspaceState } from './blockly-workspace'
 import './management.css'
 import './blockly-page.css'
@@ -191,10 +192,7 @@ onScopeDispose(() => {
 
 <template>
   <div class="blockly-root">
-  <p class="blockly-mode-note" role="note">
-    这里是节点工作区：积木编译成 Node.js 模块，发布后在子进程里运行，适合做复杂计算。要把托管、节点和等待编排起来，请到
-    <a href="/scheduler/workflows">工作流</a>里使用工作流工作区，它由宿主直接解释执行，积木集是受限的。
-  </p>
+  <WorkspaceTabs active="node" :refresh="props.refresh" />
   <div class="blockly-workbench">
     <aside class="blockly-library blockly-panel" aria-labelledby="blockly-library-heading">
       <header class="blockly-panel-heading">

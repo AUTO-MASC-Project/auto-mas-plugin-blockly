@@ -7,13 +7,20 @@ export type Port = { key: string; type: string; label: string }
 export type WorkflowSources = {
   scripts: { id: string; name: string; adapter: string; requiresAccount: boolean; accounts: { id: string; name: string }[] }[]
   published: { id: string; name: string; versions: number[]; ports?: Record<number, { inputs: Port[]; outputs: Port[] }> }[]
-  nodes: { id: string; name: string; category: string; description?: string; fields?: SchemaNode; input?: { label: string }; output?: { label: string } }[]
+  nodes: { id: string; name: string; category: string; description?: string; fields?: SchemaNode; input?: { label: string }; output?: { label: string }
+    inputs?: { key: string; label: string }[]; variants?: { key: string; label: string; options: { value: string; label: string; fields?: SchemaNode }[] } }[]
   triggers: { id: string; name: string; category: string; description?: string }[]
   queues: { id: string; name: string }[]
 }
 type SchemaNode = { type: string; meta?: Record<string, unknown>; dict?: Record<string, SchemaNode>; list?: SchemaNode[]; value?: unknown }
 type PluginField = { key: string; kind: 'string' | 'number' | 'boolean' | 'select'; label: string; default?: string | number | boolean; options?: [string, string][] }
-type PluginState = { node: string; name: string; fields: PluginField[]; input?: string; output?: string }
+type PluginVariant = { value: string; label: string; fields: PluginField[] }
+type PluginState = {
+  node: string; name: string; fields: PluginField[]; input?: string; output?: string
+  inputs?: { key: string; label: string }[]
+  /** The choice on the block, the option picked, and that option's own fields as they were when it was picked. */
+  variants?: { key: string; label: string; options: PluginVariant[] }; variant?: string; variantFields?: PluginField[]
+}
 export type VariableType = 'number' | 'string' | 'boolean' | 'json'
 export type WorkflowVariable = { id: string; name: string; type: VariableType }
 
@@ -42,7 +49,17 @@ class LooseDropdown extends Blockly.FieldDropdown {
     }, validator)
   }
 
-  protected override doClassValidator_(value?: string): string | null { return typeof value === 'string' ? value : null }
+  /** Any text is kept: what is offered depends on the block and on the plugins that are enabled right now. */
+  protected override doClassValidation_(value: string): string | null | undefined
+  protected override doClassValidation_(value?: string): string | null
+  protected override doClassValidation_(value?: string): string | null | undefined { return typeof value === 'string' ? value : null }
+
+  /** The options were first listed before the field had a block or a value, so they are listed again to find the label. */
+  protected override doValueUpdate_(value: string) {
+    super.doValueUpdate_(value)
+    this.getOptions(false)
+    super.doValueUpdate_(value)
+  }
 }
 
 const mainWorkspace = (block: Blockly.Block | null) => {
@@ -69,7 +86,6 @@ const portsOf = (code: string) => {
   const [id, version] = code.split('@')
   return sources.published.find(node => node.id === id)?.ports?.[Number(version)]
 }
-const overdueOptions: Options = [['继续并警告', 'continue'], ['按失败处理', 'fail'], ['暂停等确认', 'pause']]
 
 function pluginFields(schema: SchemaNode | undefined): PluginField[] {
   return Object.entries(schema?.dict ?? {}).flatMap(([key, node]): PluginField[] => {
@@ -83,7 +99,42 @@ function pluginFields(schema: SchemaNode | undefined): PluginField[] {
   })
 }
 
-type Shaped = Blockly.Block & { state_?: PluginState; ports_?: Port[]; shape_?(): void }
+const slot = (name: string) => ({ type: 'input_value', name })
+const choice = (name: string, options: Options) => ({ type: 'field_dropdown', name, options })
+// Lookups over JSON data. A missing key gives an empty value instead of failing the thread.
+const jsonBlocks: [type: string, message: string, args: object[], tooltip: string][] = [
+  ['mas_wf_json_get', '从 %1 取键 %2 没有时用 %3', [slot('VALUE'), slot('KEY'), slot('DEFAULT')], '键不存在时返回「没有时用」的值，不接则返回空。列表可以用下标（从 0 数）当键。'],
+  ['mas_wf_json_test', '%1 %2 %3', [slot('VALUE'), choice('OP', [['有键', 'has'], ['包含值', 'contains']]), slot('ARG')], '「包含值」对文本判断子串，对列表和对象判断是否有相等的值。'],
+  ['mas_wf_json_info', '%1 的 %2', [slot('VALUE'), choice('OP', [['键列表', 'keys'], ['值列表', 'values'], ['长度', 'length'], ['第一项', 'first'], ['最后一项', 'last']])], '读取对象或列表的概况。'],
+  ['mas_wf_json_at', '列表 %1 的第 %2 项', [slot('VALUE'), slot('INDEX')], '从 1 数起，负数从末尾数。超出范围时返回空。'],
+  ['mas_wf_json_find', '在列表 %1 中 %2 键 %3 等于 %4', [slot('VALUE'), choice('OP', [['找第一项', 'find'], ['筛选全部', 'filter']]), slot('KEY'), slot('EQUALS')], '在对象列表里按某个键的值查找。找不到时返回空或空列表。'],
+  ['mas_wf_json_pluck', '列表 %1 每一项的键 %2', [slot('VALUE'), slot('KEY')], '取出列表里每个对象的同一个键，得到新列表。'],
+  ['mas_wf_json_search', '在 %1 中深度查找键 %2', [slot('VALUE'), slot('KEY')], '不管嵌套多深，找出所有叫这个名字的键，返回它们的值的列表。'],
+  ['mas_wf_json_merge', '合并 %1 和 %2', [slot('A'), slot('B')], '合并两个对象（后者覆盖同名键）或连接两个列表。'],
+  ['mas_wf_json_omit', '从 %1 删除键 %2', [slot('VALUE'), slot('KEY')], '返回去掉这个键之后的对象。'],
+  ['mas_wf_json_text', '%1 %2', [choice('OP', [['解析 JSON 文本', 'parse'], ['转成 JSON 文本', 'stringify']]), slot('VALUE')], '在 JSON 文本和数据之间转换。'],
+  ['mas_wf_json_join', '用 %1 连接列表 %2', [slot('SEPARATOR'), slot('VALUE')], '把列表的每一项拼成一段文本。'],
+]
+
+type Shaped = Blockly.Block & { state_?: PluginState; ports_?: Port[]; shape_?(): void; variant_?(value: string): void }
+
+const pluginState = (node: WorkflowSources['nodes'][number]): PluginState => {
+  const options = node.variants?.options.map(option => ({ value: option.value, label: option.label, fields: pluginFields(option.fields) }))
+  return { node: node.id, name: node.name, fields: pluginFields(node.fields), input: node.input?.label, output: node.output?.label, inputs: node.inputs,
+    ...(node.variants && options ? { variants: { key: node.variants.key, label: node.variants.label, options }, variant: options[0]?.value ?? '', variantFields: options[0]?.fields ?? [] } : {}) }
+}
+/** The options the host offers now. A block falls back to what it saved when its plugin is disabled. */
+const liveVariants = (state: PluginState): PluginVariant[] => {
+  const node = sources.nodes.find(item => item.id === state.node)
+  return node?.variants ? pluginState(node).variants!.options : state.variants?.options ?? []
+}
+const fieldRow = (row: Blockly.Input, field: PluginField, name: string) => {
+  row.appendField(field.label)
+  if (field.kind === 'boolean') row.appendField(new Blockly.FieldCheckbox(field.default === true ? 'TRUE' : 'FALSE'), name)
+  else if (field.kind === 'number') row.appendField(new Blockly.FieldNumber(typeof field.default === 'number' ? field.default : 0), name)
+  else if (field.kind === 'select') row.appendField(new LooseDropdown(() => [...(field.options ?? [])]), name)
+  else row.appendField(new Blockly.FieldTextInput(typeof field.default === 'string' ? field.default : ''), name)
+}
 
 function defineBlocks() {
   if (Blockly.Blocks.mas_wf_end) return
@@ -114,25 +165,29 @@ function defineBlocks() {
       { type: 'input_value', name: 'LIST' }, { type: 'field_variable', name: 'VAR', variable: '当前项', variableTypes: typeNames, defaultType: 'json' },
       { type: 'input_dummy' }, { type: 'input_statement', name: 'DO' },
     ], colours.flow, '依次取出列表的每一项。'),
-    statement('mas_wf_wait_seconds', '等待 %1 秒 %2 过期时 %3', [
+    statement('mas_wf_wait', '等待 %1 %2 %3', [
+      { type: 'input_value', name: 'AMOUNT', check: 'Number' },
+      { type: 'field_dropdown', name: 'UNIT', options: [['分钟', 'minutes'], ['秒', 'seconds'], ['小时', 'hours']] },
+      { type: 'field_dropdown', name: 'FROM', options: [['从到达此积木起', 'arrival'], ['从本次运行开始起', 'run-start']] },
+    ], colours.time, '等待可以跨越后端重启。唤醒时刻在停机期间已经过去时，按「运行设置」里的过期处理方式办。', { inputsInline: true }),
+    // Saved by earlier versions. Kept so that those workspaces still open and compile.
+    statement('mas_wf_wait_seconds', '等待 %1 秒 %2', [
       { type: 'input_value', name: 'SECONDS', check: 'Number' },
       { type: 'field_dropdown', name: 'FROM', options: [['从到达此积木起', 'arrival'], ['从本次运行开始起', 'run-start']] },
-      { type: 'field_dropdown', name: 'OVERDUE', options: overdueOptions },
-    ], colours.time, '等待可以跨越后端重启。「过期」指唤醒时刻在后端停机期间已经过去。', { inputsInline: true }),
-    statement('mas_wf_wait_until', '等到 %1 过期时 %2', [
-      { type: 'input_value', name: 'AT' }, { type: 'field_dropdown', name: 'OVERDUE', options: overdueOptions },
-    ], colours.time, '填「时:分」表示下一次到达该时刻，也可以填 ISO 时间。', { inputsInline: true }),
+    ], colours.time, '等待可以跨越后端重启。', { inputsInline: true }),
+    statement('mas_wf_wait_until', '等到 %1', [{ type: 'input_value', name: 'AT' }],
+      colours.time, '填「时:分」表示下一次到达该时刻，也可以填 ISO 时间。', { inputsInline: true }),
     { type: 'mas_wf_now', message0: '当前时间', output: 'String', colour: colours.time, tooltip: 'ISO 格式的当前时间。' },
     { type: 'mas_wf_time_window', message0: '现在处于 %1 到 %2 之间', args0: [
       { type: 'field_input', name: 'FROM', text: '08:00' }, { type: 'field_input', name: 'TO', text: '20:00' },
     ], output: 'Boolean', colour: colours.time, tooltip: '按本机时间判断，可以跨过午夜。' },
     { type: 'mas_wf_payload', message0: '触发载荷', output: null, colour: colours.data, tooltip: '启动这个线程的事件带来的数据，例如 HTTP 请求体或刚结束的托管运行。' },
+    ...jsonBlocks.map(([type, message, args, tooltip]) => ({ type, message0: message, args0: args, output: null, colour: colours.data, tooltip, inputsInline: true })),
   ])
 
-  const tail = (block: Blockly.Block, output: string | undefined, busy: boolean) => {
+  const tail = (block: Blockly.Block, output: string | undefined, field = 'OUTPUT') => {
     const row = block.appendDummyInput('TAIL')
-    if (output !== undefined) row.appendField(output).appendField(new LooseDropdown(variableOptions('不保存')), 'OUTPUT')
-    if (busy) row.appendField('占用时最多等').appendField(new Blockly.FieldNumber(1800, 0), 'BUSY').appendField('秒')
+    if (output !== undefined) row.appendField(output).appendField(new LooseDropdown(variableOptions('不保存')), field)
   }
 
   Blockly.Blocks.mas_wf_start_run_finished = { init(this: Blockly.Block) {
@@ -164,13 +219,24 @@ function defineBlocks() {
       if (script && account && !script.accounts.some(item => item.id === account.getValue())) account.setValue(script.accounts[0]?.id ?? '')
       return value
     }), 'SCRIPT').appendField('账号').appendField(new LooseDropdown(accountOptions), 'ACCOUNT').appendField('输入')
-    tail(this, '输出存入', true)
+    tail(this, '结果存入', 'RESULT')
     const first = sources.scripts.find(item => item.id === this.getFieldValue('SCRIPT'))?.accounts[0]
     if (first) this.setFieldValue(first.id, 'ACCOUNT')
     this.setPreviousStatement(true)
     this.setNextStatement(true)
     this.setColour(colours.action)
-    this.setTooltip('经 Runner 运行托管。脚本、目录或设备被占用时等待，时限设为 0 则立即失败。JSON 输入只对 Node.js 节点托管有效。')
+    this.setTooltip('经 Runner 运行托管。无论成功还是失败，这一步都算完成，线程继续往下走：成败、日志和专项适配上报的数据都在结果里，用「运行结果」积木读取。脚本、目录或设备被占用时会一直等到空闲。JSON 输入只对 Node.js 节点托管有效。')
+  } }
+  Blockly.Blocks.mas_wf_script_result = { init(this: Blockly.Block) {
+    // The variable is picked on the block itself, the same way「结果存入」picks it, so reading a result takes one block.
+    this.appendDummyInput().appendField('运行结果').appendField(new LooseDropdown(variableOptions('选择变量')), 'VAR').appendField('的')
+      .appendField(new Blockly.FieldDropdown([['是否成功', 'success'], ['状态', 'status'], ['摘要', 'summary'], ['错误', 'error'], ['输出', 'output'], ['日志', 'logs'],
+        ['字段', 'fields'], ['明细', 'sections'], ['完成情况', 'outcome'], ['运行 ID', 'runId'], ['耗时秒', 'seconds']]), 'PART')
+    const first = listVariables(mainWorkspace(this)).find(variable => variable.type === 'json')
+    if (first) this.setFieldValue(first.id, 'VAR')
+    this.setOutput(true)
+    this.setColour(colours.action)
+    this.setTooltip('读取「运行托管」存进变量的结果。「明细」是专项适配上报的分组数据（如掉落），「字段」是它上报的键值。适配没有上报的部分为空。')
   } }
   Blockly.Blocks.mas_wf_call_node = {
     init(this: Shaped) {
@@ -185,7 +251,7 @@ function defineBlocks() {
         }
         return value
       }), 'NODE')
-      tail(this, '输出存入', true)
+      tail(this, '输出存入')
       this.shape_!()
       this.setPreviousStatement(true)
       this.setNextStatement(true)
@@ -229,20 +295,44 @@ function defineBlocks() {
     saveExtraState(this: Shaped) { return this.state_ },
     loadExtraState(this: Shaped, state: PluginState) {
       if (this.state_) return
-      this.state_ = state
-      const head = state.input ? this.appendValueInput('INPUT') : this.appendDummyInput()
+      const block = this
+      this.state_ = { ...state }
+      const head = state.input ? this.appendValueInput('INPUT') : this.appendDummyInput('HEAD')
       head.appendField(state.name || state.node)
-      for (const field of state.fields ?? []) {
-        const name = `F_${field.key}`
-        const row = this.appendDummyInput().appendField(field.label)
-        if (field.kind === 'boolean') row.appendField(new Blockly.FieldCheckbox(field.default === true ? 'TRUE' : 'FALSE'), name)
-        else if (field.kind === 'number') row.appendField(new Blockly.FieldNumber(typeof field.default === 'number' ? field.default : 0), name)
-        else if (field.kind === 'select') row.appendField(new LooseDropdown(() => [...(field.options ?? [])]), name)
-        else row.appendField(new Blockly.FieldTextInput(typeof field.default === 'string' ? field.default : ''), name)
+      if (state.variants) {
+        head.appendField(state.variants.label).appendField(new LooseDropdown(() => liveVariants(block.state_!).map((option): [string, string] => [option.label, option.value]),
+          function (value) {
+            if (typeof value === 'string') block.variant_!(value)
+            return value
+          }), 'VARIANT')
       }
+      for (const field of state.fields ?? []) fieldRow(this.appendDummyInput(), field, `F_${field.key}`)
       if (state.input) head.appendField(state.input)
-      if (state.output) tail(this, `${state.output}存入`, false)
+      for (const socket of state.inputs ?? []) this.appendValueInput(`IN_${socket.key}`).appendField(socket.label)
+      if (state.output) tail(this, `${state.output}存入`)
+      if (state.variants) {
+        const chosen = state.variant ?? liveVariants(state)[0]?.value ?? ''
+        this.state_.variant = undefined
+        this.variant_!(chosen)
+        if (chosen) this.setFieldValue(chosen, 'VARIANT')
+      }
       this.setTooltip(`由插件贡献的节点 ${state.node}。在宿主进程内执行，返回即成功，抛错即失败。`)
+    },
+    /** Shows the fields that belong to the chosen option, for example the recipient of one notification channel. */
+    variant_(this: Shaped, value: string) {
+      const state = this.state_
+      if (!state?.variants || state.variant === value && this.getInput('VROW_0')) return
+      const live = liveVariants(state).find(option => option.value === value)
+      // An option the host no longer offers keeps the fields it was saved with.
+      const fields = live?.fields ?? (state.variant === value || state.variant === undefined ? state.variantFields ?? [] : [])
+      for (const input of [...this.inputList]) if (input.name.startsWith('VROW_')) this.removeInput(input.name)
+      state.variant = value
+      state.variantFields = fields
+      const anchor = this.inputList.find(input => input.name.startsWith('IN_') || input.name === 'TAIL')?.name ?? null
+      fields.forEach((field, index) => {
+        fieldRow(this.appendDummyInput(`VROW_${index}`), field, `V_${field.key}`)
+        if (anchor) this.moveInputBefore(`VROW_${index}`, anchor)
+      })
     },
   }
   Blockly.Blocks.mas_wf_try = { init(this: Blockly.Block) {
@@ -255,14 +345,13 @@ function defineBlocks() {
   } }
   Blockly.Blocks.mas_wf_wait_event = { init(this: Blockly.Block) {
     this.appendDummyInput().appendField('等待事件').appendField(new LooseDropdown(eventOptions), 'EVENT').appendField('最长')
-      .appendField(new Blockly.FieldNumber(600, 1), 'TIMEOUT').appendField('秒 超时')
+      .appendField(new Blockly.FieldNumber(0, 0), 'MINUTES').appendField('分钟 超时')
       .appendField(new Blockly.FieldDropdown([['继续', 'continue'], ['按失败处理', 'fail']]), 'ONTIMEOUT')
     this.appendDummyInput().appendField('事件数据存入').appendField(new LooseDropdown(variableOptions('不保存')), 'OUTPUT')
-      .appendField('过期时').appendField(new Blockly.FieldDropdown(overdueOptions), 'OVERDUE')
     this.setPreviousStatement(true)
     this.setNextStatement(true)
     this.setColour(colours.time)
-    this.setTooltip('停机期间错过的事件不补发，由最长时限兜底。')
+    this.setTooltip('最长时限填 0 表示一直等。停机期间错过的事件不补发，需要兜底时请设一个时限。')
   } }
 }
 
@@ -273,21 +362,30 @@ const textShadow = (value: string) => ({ shadow: { type: 'text', fields: { TEXT:
 function toolbox() {
   const plugins = new Map<string, object[]>()
   for (const node of sources.nodes) {
-    const state: PluginState = { node: node.id, name: node.name, fields: pluginFields(node.fields), input: node.input?.label, output: node.output?.label }
-    plugins.set(node.category, [...(plugins.get(node.category) ?? []), block('mas_wf_plugin', { extraState: state })])
+    const shadows = Object.fromEntries((node.inputs ?? []).map(socket => [`IN_${socket.key}`, textShadow('')]))
+    plugins.set(node.category, [...(plugins.get(node.category) ?? []), block('mas_wf_plugin', { extraState: pluginState(node), inputs: shadows })])
   }
   const category = (name: string, colour: string, contents: object[]) => ({ kind: 'category' as const, name, colour, contents })
   return { kind: 'categoryToolbox' as const, contents: [
     category('开始', '#a5803b', [...startTypes.filter(type => type !== 'mas_wf_start_plugin' || sources.triggers.length).map(type => block(type))]),
-    category('托管与节点', '#386b91', [block('mas_wf_run_script'), ...(sources.published.length ? [block('mas_wf_call_node'), block('mas_wf_node_output')] : [])]),
+    category('托管与节点', '#386b91', [block('mas_wf_run_script'), block('mas_wf_script_result'), ...(sources.published.length ? [block('mas_wf_call_node'), block('mas_wf_node_output')] : [])]),
     category('流程', '#705b9c', [block('controls_if'), block('controls_repeat_ext', { inputs: { TIMES: number(3) } }), block('mas_wf_for_each'),
       block('controls_whileUntil'), block('mas_wf_try'), block('mas_wf_fail', { inputs: { VALUE: textShadow('出错了') } }), block('mas_wf_end')]),
-    category('时间', '#3c8a7c', [block('mas_wf_wait_seconds', { inputs: { SECONDS: number(60) } }), block('mas_wf_wait_until', { inputs: { AT: textShadow('08:00') } }),
+    category('时间', '#3c8a7c', [block('mas_wf_wait', { inputs: { AMOUNT: number(5) } }), block('mas_wf_wait_until', { inputs: { AT: textShadow('08:00') } }),
       block('mas_wf_wait_event'), block('mas_wf_now'), block('mas_wf_time_window')]),
     { kind: 'category' as const, name: '变量', colour: '#a04b78', custom: 'MAS_WF_VARIABLES' },
     category('运算与文本', '#5b67a5', ['math_arithmetic', 'logic_compare', 'logic_operation', 'logic_negate', 'text_join'].map(type => block(type))),
-    category('数据', '#527d70', [block('mas_wf_payload'), block('mas_path'), block('mas_object'), block('mas_wf_log', { inputs: { VALUE: textShadow('') } }),
+    category('数据', '#527d70', [block('mas_wf_payload'), block('mas_wf_log', { inputs: { VALUE: textShadow('') } }),
       ...['text', 'math_number', 'logic_boolean', 'logic_null', 'mas_json', 'lists_create_with'].map(type => block(type))]),
+    category('JSON', '#527d70', [
+      block('mas_wf_json_get', { inputs: { KEY: textShadow('键') } }), block('mas_path'), block('mas_object'),
+      block('mas_wf_json_test', { inputs: { ARG: textShadow('键') } }), block('mas_wf_json_info'),
+      block('mas_wf_json_at', { inputs: { INDEX: number(1) } }),
+      block('mas_wf_json_find', { inputs: { KEY: textShadow('键'), EQUALS: textShadow('') } }),
+      block('mas_wf_json_pluck', { inputs: { KEY: textShadow('键') } }), block('mas_wf_json_search', { inputs: { KEY: textShadow('键') } }),
+      block('mas_wf_json_merge'), block('mas_wf_json_omit', { inputs: { KEY: textShadow('键') } }),
+      block('mas_wf_json_text'), block('mas_wf_json_join', { inputs: { SEPARATOR: textShadow('，') } }),
+    ]),
     ...[...plugins].map(([name, contents]) => category(name, '#b0643c', contents)),
   ] }
 }

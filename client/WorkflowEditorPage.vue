@@ -3,11 +3,13 @@ import { computed, onMounted, onScopeDispose, reactive, ref, shallowRef, watch }
 import { ArrowLeft, Delete, FullScreen, Plus, VideoPlay, ZoomIn, ZoomOut } from '@element-plus/icons-vue'
 import { act, errorMessage, query, type Page } from '@auto-mas/plugin-sdk/web/api'
 import { defineNodeBlocks, type WorkspaceState } from './blockly-workspace'
+import WorkspaceTabs from './WorkspaceTabs.vue'
 import { createWorkflowWorkspace, variableTypes, type VariableType, type WorkflowSources, type WorkflowVariable } from './workflow-workspace'
 import './management.css'
 import './blockly-page.css'
 
-type Options = { stopOnThreadFailure?: boolean; retrigger?: 'skip' | 'queue' }
+type Overdue = 'continue' | 'fail' | 'pause'
+type Options = { stopOnThreadFailure?: boolean; retrigger?: 'skip' | 'queue'; busyWaitMinutes?: number; overdue?: Overdue }
 type Saved = { id: string; name: string; revision: number; enabled: boolean; options?: Options; workspace?: WorkspaceState }
 type Operation = 'load' | 'save' | 'run'
 
@@ -22,7 +24,9 @@ const host = ref<HTMLElement>()
 const editor = shallowRef<ReturnType<typeof createWorkflowWorkspace>>()
 const current = shallowRef<Saved>()
 const name = ref('新工作流')
-const options = reactive<{ retrigger: 'skip' | 'queue'; stopOnThreadFailure: boolean }>({ retrigger: 'skip', stopOnThreadFailure: false })
+// An empty wait limit means a script step waits until the script, directory or device is free.
+const options = reactive<{ retrigger: 'skip' | 'queue'; stopOnThreadFailure: boolean; busyWait: string; overdue: Overdue }>(
+  { retrigger: 'skip', stopOnThreadFailure: false, busyWait: '', overdue: 'continue' })
 const variables = shallowRef<WorkflowVariable[]>([])
 /** Initial values as typed in the panel. They are parsed by type when saving. */
 const initials = reactive<Record<string, string | boolean>>({})
@@ -86,6 +90,8 @@ function show(saved?: Saved) {
   name.value = saved?.name ?? '新工作流'
   options.retrigger = saved?.options?.retrigger === 'queue' ? 'queue' : 'skip'
   options.stopOnThreadFailure = saved?.options?.stopOnThreadFailure === true
+  options.busyWait = saved?.options?.busyWaitMinutes === undefined ? '' : String(saved.options.busyWaitMinutes)
+  options.overdue = saved?.options?.overdue ?? 'continue'
   sync()
   savedKey.value = key.value
 }
@@ -135,7 +141,8 @@ async function save() {
     const snapshot = key.value
     const saved = await act('blockly.workflow.save', {
       id: current.value?.id, revision: current.value?.revision ?? 0, name: name.value.trim(), enabled: current.value?.enabled === true,
-      options: { retrigger: options.retrigger, stopOnThreadFailure: options.stopOnThreadFailure }, workspace: state,
+      options: { retrigger: options.retrigger, stopOnThreadFailure: options.stopOnThreadFailure, overdue: options.overdue,
+        ...(String(options.busyWait).trim() === '' ? {} : { busyWaitMinutes: Number(options.busyWait) }) }, workspace: state,
     }) as Saved
     if (lifetime.signal.aborted) return
     const created = !current.value
@@ -196,6 +203,7 @@ onScopeDispose(() => {
 
 <template>
   <div class="workflow-editor">
+    <WorkspaceTabs active="workflow" :current-id="current?.id" :refresh="props.refresh" />
     <div class="blockly-details blockly-panel">
       <div class="blockly-name">
         <el-button tag="a" :icon="ArrowLeft" :href="listHref">工作流列表</el-button>
@@ -213,10 +221,6 @@ onScopeDispose(() => {
     <el-alert v-if="unsupported" title="这个工作流不是用积木编辑器保存的（例如由接口导入），没有可编辑的工作区。它仍然可以在工作流列表里运行和查看。"
       type="warning" show-icon :closable="false" />
     <p v-if="notice" role="status" class="blockly-notice">{{ notice }}</p>
-    <p class="workflow-editor-note" role="note">
-      工作流工作区由宿主直接解释执行，只负责编排和简单判断，积木集是受限的。需要复杂计算时，先在
-      <a href="/blockly">节点工作区</a>里编出节点并发布（它会编译成 Node.js 模块，在子进程里运行），再用「调用节点」积木接进来。
-    </p>
 
     <div class="workflow-editor-body">
       <section class="blockly-canvas-panel blockly-panel" aria-labelledby="workflow-canvas-heading">
@@ -264,6 +268,14 @@ onScopeDispose(() => {
             <select id="workflow-retrigger" v-model="options.retrigger" class="workflow-select" :disabled="unsupported">
               <option value="skip">跳过并记录</option>
               <option value="queue">排队（最多 20 个）</option>
+            </select>
+            <label for="workflow-busy-wait">资源被占用时最多等（分钟）</label>
+            <input id="workflow-busy-wait" v-model="options.busyWait" class="workflow-select" type="number" min="0" step="1" placeholder="留空表示一直等" :disabled="unsupported">
+            <label for="workflow-overdue">等待过期时</label>
+            <select id="workflow-overdue" v-model="options.overdue" class="workflow-select" :disabled="unsupported">
+              <option value="continue">继续并警告</option>
+              <option value="fail">按失败处理</option>
+              <option value="pause">暂停等确认</option>
             </select>
             <el-checkbox v-model="options.stopOnThreadFailure" :disabled="unsupported">任一线程失败时停止其余线程</el-checkbox>
           </div>
