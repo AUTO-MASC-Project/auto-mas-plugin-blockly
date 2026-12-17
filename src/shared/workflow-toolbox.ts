@@ -34,7 +34,7 @@ export type Options = [string, string][]
 export const resultParts: Options = [['是否成功', 'success'], ['状态', 'status'], ['摘要', 'summary'], ['错误', 'error'], ['输出', 'output'], ['日志', 'logs'],
   ['字段', 'fields'], ['明细', 'sections'], ['完成情况', 'outcome'], ['运行 ID', 'runId'], ['耗时秒', 'seconds']]
 
-export type BlockArg = { type: string; name?: string; text?: string; checked?: boolean; options?: Options; [key: string]: unknown }
+export type BlockArg = { type: string; name?: string; text?: string; checked?: boolean; options?: Options; check?: string | string[]; [key: string]: unknown }
 function pluginFields(schema: SchemaNode | undefined): PluginField[] {
   return Object.entries(schema?.dict ?? {}).flatMap(([key, node]): PluginField[] => {
     const label = typeof node.meta?.description === 'string' ? node.meta.description : key

@@ -7,8 +7,9 @@ type Template = { type: string; fields?: Record<string, unknown>; inputs?: Recor
 type Entry = {
   type: string; role: 'start' | 'statement' | 'value'; label: string; description?: string
   fields?: Hints; inputs?: Hints; statementInputs?: string[]; terminal?: true; outputs?: Port[]; template: Template
+  inputChecks?: Record<string, string[]>; outputChecks?: string[]
 }
-type Definition = { type: string; message0: string; args0?: BlockArg[]; tooltip?: string }
+type Definition = { type: string; message0: string; args0?: BlockArg[]; tooltip?: string; output?: string | string[] | null }
 const definitions = new Map<string, Definition>([...nodeBlocks, ...workflowBlocks].map(row => [row.type, row]))
 const storeResult = '可选，填写存放结果的变量 ID'
 const value = '值积木'
@@ -21,12 +22,14 @@ function declared(def: Definition, template: Template): Entry {
   const label = def.message0.replace(/%(\d+)/gu, (_, index) => args[Number(index) - 1]?.name ?? '').trim()
   const entry: Entry = { type: def.type, role, label, description: def.tooltip, template }
   if (role === 'statement' && !('nextStatement' in def && def.nextStatement === null)) entry.terminal = true
+  if (def.output) entry.outputChecks = [def.output].flat()
   for (const arg of args) {
     if (!arg.name) continue
     if (arg.type.startsWith('input_')) {
       const inputs = entry.inputs ??= {}
       inputs[arg.name] = arg.type === 'input_statement' ? chain : String(arg.check ?? value)
       if (arg.type === 'input_statement') (entry.statementInputs ??= []).push(arg.name)
+      else if (arg.check) (entry.inputChecks ??= {})[arg.name] = [arg.check].flat()
       continue
     }
     const fields = template.fields ??= {}
@@ -48,15 +51,28 @@ function declared(def: Definition, template: Template): Entry {
   return entry
 }
 
-const statementSockets: Record<string, string[]> = {
-  controls_if: ['DO0', 'ELSE'], controls_repeat_ext: ['DO'], controls_whileUntil: ['DO'], mas_wf_try: ['TRY', 'CATCH'],
+/** Blockly 13.5 Workspace connections. Unchecked sockets (including both sides of logic_compare) accept any value. */
+const connections: Record<string, Pick<Entry, 'statementInputs' | 'inputChecks' | 'outputChecks'>> = {
+  text: { outputChecks: ['String'] },
+  text_join: { outputChecks: ['String'] },
+  lists_create_with: { outputChecks: ['Array'] },
+  math_number: { outputChecks: ['Number'] },
+  math_arithmetic: { inputChecks: { A: ['Number'], B: ['Number'] }, outputChecks: ['Number'] },
+  logic_boolean: { outputChecks: ['Boolean'] },
+  logic_compare: { outputChecks: ['Boolean'] },
+  logic_operation: { inputChecks: { A: ['Boolean'], B: ['Boolean'] }, outputChecks: ['Boolean'] },
+  logic_negate: { inputChecks: { BOOL: ['Boolean'] }, outputChecks: ['Boolean'] },
+  controls_if: { inputChecks: { IF0: ['Boolean'] }, statementInputs: ['DO0', 'ELSE'] },
+  controls_repeat_ext: { inputChecks: { TIMES: ['Number'] }, statementInputs: ['DO'] },
+  controls_whileUntil: { inputChecks: { BOOL: ['Boolean'] }, statementInputs: ['DO'] },
+  mas_wf_try: { statementInputs: ['TRY', 'CATCH'] },
 }
 
 /** Standard Blockly blocks and the custom blocks implemented with init() rather than JSON. */
 function custom(template: Template, sources: WorkflowSources): Entry[] {
   const { type } = template
   const entry = (role: Entry['role'], label: string, fields?: Hints, inputs?: Hints, defaults?: Template['fields'], extraState?: object): Entry =>
-    ({ type, role, label, fields, inputs, statementInputs: statementSockets[type], template: { ...template, fields: defaults, extraState } })
+    ({ type, role, label, fields, inputs, ...connections[type], template: { ...template, fields: defaults, extraState } })
   const pair = { A: value, B: value }
   switch (type) {
     case 'text': return [entry('value', '文本', { TEXT: '文本' }, undefined, { TEXT: '' })]
@@ -151,6 +167,7 @@ export function toolbox(kind: 'node' | 'workflow', search = '', sources: Workflo
   })
   const instructions = [
     '复制 template 后为每块积木分配唯一 id，顶层块设置 x、y。用 next.block 连接下条语句，用 inputs.<插槽>.block 连接值或语句链。',
+    '值插槽的 inputChecks 和所接积木的 outputChecks 均存在时须有共同类型。后续 IF、DO 插槽沿用 IF0、DO0 的连接规则。',
     '保留 template 的 extraState 和默认 shadow，按 fields 提示填写字段。编辑已有内容时读取完整工作区并使用原 revision 保存。',
     ...(kind === 'node' ? ['预览和发布要求一条完整语句链。草稿保存时一并传入 inputs、outputs 端口列表。'] : [
       '每个开始积木对应一个线程，未连接到开始积木的语句不会执行。可在 workflows.sources 查看托管、账号、队列、触发器和节点选项。',
