@@ -1,5 +1,7 @@
 import { createBlocklyProjects, createPublishedNodes } from './shared/blockly.ts'
 import { compileWorkflowWorkspace, copyWorkflowWorkspace } from './shared/workflow-compiler.ts'
+import { toolbox } from './shared/toolbox.ts'
+import type { WorkflowSources } from './shared/workflow-toolbox.ts'
 import { store, ui, type Feature, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 
 /** The part of the host's workflow engine the editor uses. The host validates every program it is handed. */
@@ -17,6 +19,14 @@ export default function createFeature({ dataDir }: FeatureRuntime): Feature {
       // Both workspaces are a canvas with a toolbar, so they ask for the whole page. A host that does not know the layout ignores it.
       const page = { id: 'blockly', path: root, view: 'builtin:blockly', layout: 'full' as const, title: 'Blockly 节点编辑器', icon: 'blockly', components: [] }
       ui(ctx).scope(ctx, page, {
+        'blockly.toolbox': async ({ kind, search }, actor) => {
+          if (search !== undefined && typeof search !== 'string') throw new Error('积木搜索词必须是文本')
+          if (kind === 'node') return toolbox(kind, search)
+          if (kind !== 'workflow') throw new Error('请选择 node 或 workflow 工具箱')
+          const sources = ui(ctx).queries.get('workflows.sources')
+          if (!sources) throw new Error('工作流工具箱需要启用调度中心')
+          return toolbox(kind, search, await sources({}, actor) as WorkflowSources)
+        },
         'blockly.projects': () => editor.list(),
         'blockly.project': input => editor.get(input.id),
         'blockly.preview': input => editor.preview(input.workspace),
