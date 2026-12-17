@@ -34,6 +34,11 @@ export function copyWorkflowWorkspace(value: unknown): ObjectValue {
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : ''
 const checked = (value: unknown) => value === true || value === 'TRUE'
 
+// Blockly still reads enabled:false, then serializes the block with one or more disabled reasons.
+function disabled(block: ObjectValue) {
+  return block.enabled === false || Array.isArray(block.disabledReasons) && block.disabledReasons.length > 0
+}
+
 function variableId(field: unknown, label: string): string {
   const id = typeof field === 'string' ? field : record(field).id
   if (typeof id !== 'string' || !id) return invalid(`${label}需要选择一个变量`)
@@ -159,7 +164,7 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
     const statements: WorkflowStatement[] = []
     for (let current = source; current !== undefined; current = record(record(current).next).block) {
       const block = record(current)
-      if (block.enabled === false) continue
+      if (disabled(block)) continue
       const id = text(block.id)
       const fields = record(block.fields)
       const state = record(block.extraState)
@@ -296,7 +301,7 @@ export function compileWorkflowWorkspace(raw: unknown): WorkflowProgram {
     }
   }
 
-  const threads = top.map(record).filter(block => workflowStartBlocks.has(String(block.type)) && block.enabled !== false).map((block, index): WorkflowThread => {
+  const threads = top.map(record).filter(block => workflowStartBlocks.has(String(block.type)) && !disabled(block)).map((block, index): WorkflowThread => {
     const label = text(record(block.fields).LABEL)
     try {
       return { id: text(block.id), ...(label ? { label } : {}), trigger: trigger(block), body: chain(record(block.next).block) }
