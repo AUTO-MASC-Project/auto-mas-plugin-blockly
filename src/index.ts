@@ -2,7 +2,7 @@ import { createBlocklyProjects, createPublishedNodes } from './shared/blockly.ts
 import { compileWorkflowWorkspace, copyWorkflowWorkspace } from './shared/workflow-compiler.ts'
 import { toolbox } from './shared/toolbox.ts'
 import type { WorkflowSources } from './shared/workflow-toolbox.ts'
-import { store, ui, type Feature, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
+import { database as masDatabase, ui, type Feature, type FeatureRuntime } from '@auto-mas/plugin-sdk/server/features'
 
 /** The part of the host's workflow engine the editor uses. The host validates every program it is handed. */
 type WorkflowHost = { read(id: string): Promise<unknown>; save(input: unknown): Promise<unknown> }
@@ -12,8 +12,8 @@ const root = '/blockly'
 export default function createFeature({ dataDir }: FeatureRuntime): Feature {
   return { id: 'blockly', name: 'Blockly 节点编辑器', description: '编排可复用节点和工作流。节点编译成 Node.js 模块，工作流由宿主解释执行。',
     optionalServices: ['mas.workflow'],
-    component: { inject: ['mas.storage-core', 'mas.ui'], apply(ctx) {
-      const database = store(ctx)
+    component: { inject: ['mas.database', 'mas.ui'], apply(ctx) {
+      const database = masDatabase(ctx)
       const editor = createBlocklyProjects(database)
       const published = createPublishedNodes(database, dataDir)
       // Both workspaces are a canvas with a toolbar, so they ask for the whole page. A host that does not know the layout ignores it.
