@@ -48,13 +48,13 @@ export default function createFeature({ dataDir }: FeatureRuntime): Feature {
             return engine().save({ id: input.id ?? '', revision: input.revision ?? 0, name: input.name, enabled: input.enabled === true,
               options: input.options, program: compileWorkflowWorkspace(workspace), workspace })
           },
-        }, { capability: 'workspace.manage' })
+        })
         registry.pageRoutes(scope, route => {
           const match = /^\/blockly\/workflows\/([\w-]+)$/u.exec(route)
           if (!match) return undefined
           return { ...page, id: 'blockly-workflow', path: route, nav: false, parent: '/scheduler/workflows',
             title: match[1] === 'new' ? '新建工作流' : '编辑工作流' }
-        }, { match: () => ({ capability: 'workspace.manage' }) })
+        })
       })
     } },
   }
